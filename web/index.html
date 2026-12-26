@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f7fbff">
+    <meta
+      name="description"
+      content="WireBondLab 芯片键合线寄生参数分析工具。Interactive 3D modeling and parasitic analysis for wire-bonded IC packages."
+    >
+    <title>WireBondLab 键合线分析</title>
+    <base data-trunk-public-url>
+    <link data-trunk rel="copy-file" href="favicon.svg">
+    <link data-trunk rel="copy-file" href="../LICENSE-MIT">
+    <link data-trunk rel="copy-file" href="../LICENSE-APACHE">
+    <link data-trunk rel="copy-dir" href="../LICENSES">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link
+      data-trunk
+      rel="rust"
+      href="../crates/wirebond-gui/Cargo.toml"
+      data-bin="wirebond-gui"
+      data-wasm-opt="2"
+    >
+    <style>
+      :root {
+        color-scheme: light;
+        background: #f7fbff;
+        font-family: "Noto Sans CJK SC", system-ui, sans-serif;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+
+      canvas {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        /* Let egui receive raw touch gestures instead of the browser turning
+           them into page scroll or zoom, which corrupts drag direction. */
+        touch-action: none;
+      }
+
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      #startup_status {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        color: #22496e;
+        background: #f7fbff;
+      }
+
+      .startup-panel {
+        box-sizing: border-box;
+        width: min(100%, 460px);
+        padding: 32px;
+        border: 1px dashed #b8d1e8;
+        border-radius: 3px;
+        background: #fff;
+      }
+
+      .startup-panel h1 {
+        margin: 18px 0 8px;
+        font-size: 28px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+      }
+
+      .startup-panel p {
+        margin: 0;
+        color: #52728b;
+        font-size: 14px;
+        line-height: 1.7;
+      }
+
+      .startup-panel img { width: 64px; height: 64px; }
+
+      #startup_message {
+        margin-top: 24px;
+        padding-top: 18px;
+        border-top: 1px dashed #b8d1e8;
+        color: #2669a0;
+      }
+
+      .loading-track {
+        height: 2px;
+        margin-top: 18px;
+        overflow: hidden;
+        background: #eaf5ff;
+      }
+
+      .loading-track::after {
+        content: "";
+        display: block;
+        width: 28%;
+        height: 100%;
+        background: #3488d6;
+        animation: loading 1.6s ease-in-out infinite alternate;
+      }
+
+      #startup_status[data-failed] .loading-track { display: none; }
+
+      @keyframes loading { to { transform: translateX(250%); } }
+      @media (prefers-reduced-motion: reduce) {
+        .loading-track::after { animation: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <p id="canvas_instructions" class="visually-hidden">
+      WireBondLab 交互画布。使用 Tab 与 Shift+Tab 在控件间移动，Enter 或空格激活控件，
+      左右方向键调整滑块。
+    </p>
+    <canvas
+      id="wirebond_canvas"
+      tabindex="0"
+      role="application"
+      aria-label="WireBondLab 键合线分析工作区"
+      aria-describedby="canvas_instructions"
+    ></canvas>
+    <script>
+      // Keep the canvas backing store equal to its CSS size times the device
+      // pixel ratio. eframe normally does this, but some browsers and embedded
+      // webviews report the device-pixel content box as CSS pixels, which leaves
+      // the buffer too small. egui then reads a logical size that does not match
+      // the visible canvas, so the pointer lands off target and the interface
+      // renders at the wrong scale. This guard corrects the size when it drifts
+      // and is a no-op when eframe already sized it right.
+      (function keepCanvasResolution() {
+        var canvas = document.getElementById("wirebond_canvas");
+        if (canvas) {
+          var ratio = window.devicePixelRatio || 1;
+          var width = Math.round(canvas.clientWidth * ratio);
+          var height = Math.round(canvas.clientHeight * ratio);
+          if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
+            canvas.width = width;
+            canvas.height = height;
+          }
+        }
+        requestAnimationFrame(keepCanvasResolution);
+      })();
+    </script>
+    <div id="startup_status" role="status" aria-live="polite">
+      <section class="startup-panel">
+        <img src="favicon.svg" alt="" width="64" height="64">
+        <h1>WireBondLab</h1>
+        <p id="startup_description">三维建模，计算键合线寄生参数。</p>
+        <p id="startup_message">正在加载键合线分析</p>
+        <div class="loading-track" aria-hidden="true"></div>
+        <noscript>需要启用 JavaScript 与 WebAssembly。 JavaScript and WebAssembly are required.</noscript>
+      </section>
+    </div>
+    <script>
+      // This label picker runs before the Rust language layer is available.
+      // Rust updates the document again after restoring the user's preference.
+      const languages = navigator.languages || [navigator.language];
+      const language = languages.find(code => /^(zh|en)(-|$)/i.test(code)) || "en";
+      const chinese = /^zh/i.test(language);
+      const pick = (zh, en) => chinese ? zh : en;
+      document.documentElement.lang = pick("zh-CN", "en");
+      document.title = pick("WireBondLab 键合线分析", "WireBondLab - 3D Bond Wire Parasitic Calculator");
+      document.getElementById("startup_description").textContent = pick(
+        "三维建模，计算键合线寄生参数。", "Visualize Bond Wires. Calculate Parasitics. Optimize Packaging."
+      );
+      document.getElementById("startup_message").textContent = pick(
+        "正在加载键合线分析", "Loading WireBondLab"
+      );
+      document.getElementById("wirebond_canvas").setAttribute("aria-label", pick(
+        "WireBondLab 键合线分析工作区", "WireBondLab workspace"
+      ));
+      document.getElementById("canvas_instructions").textContent = pick(
+        "WireBondLab 交互画布。使用 Tab 与 Shift+Tab 在控件间移动，Enter 或空格激活控件，左右方向键调整滑块。",
+        "WireBondLab interactive canvas. Use Tab and Shift+Tab to move between controls, Enter or Space to activate them, and the left and right arrow keys to adjust sliders."
+      );
+    </script>
+    <script>
+      if (location.protocol !== "file:" && "serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js").catch(error => {
+          console.warn("Offline cache unavailable", error);
+        });
+      }
+    </script>
+  </body>
+</html>
