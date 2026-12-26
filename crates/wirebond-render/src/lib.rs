@@ -11,7 +11,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r, g, b)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
     pub yaw: f32,
     pub elevation: f32,
@@ -325,6 +325,18 @@ impl Trace {
             Self::S21 => Reading::db(r.s21),
         }
     }
+    fn axis_bounds(self, low: f64, high: f64) -> (f64, f64) {
+        let padding = ((high - low) * 0.08).max(0.0001);
+        // Limit the padding only. Never hide an unexpected sample.
+        match self {
+            Self::Inductance | Self::Resistance if low >= 0. => {
+                ((low - padding).max(0.), high + padding)
+            }
+            Self::S11 | Self::S21 if high <= 0. => (low - padding, (high + padding).min(0.)),
+            _ => (low - padding, high + padding),
+        }
+    }
+
     pub fn unit(self) -> &'static str {
         match self {
             Self::Inductance => "nH",
@@ -339,26 +351,41 @@ pub fn sweep(
     points: &[Reading],
     trace: Trace,
     limit: f64,
-    ghz: &mut f64,
+    reading: &Reading,
     height: f32,
-) {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
-    let plot = Rect::from_min_max(rect.min + vec2(68., 12.), rect.max - vec2(16., 25.));
+) -> Option<f64> {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let plot = Rect::from_min_max(rect.min + vec2(64., 12.), rect.max - vec2(26., 25.));
+    if plot.width() <= 0. || plot.height() <= 0. {
+        return None;
+    }
     let p = &ui.painter_at(rect);
     let x = |f: f64| plot.left() + plot.width() * ((f.log10() + 3.) / 5.) as f32;
-    if let Some(q) = response.interact_pointer_pos() {
-        *ghz = 10f64.powf(5. * ((q.x - plot.left()) / plot.width()).clamp(0., 1.) as f64 - 3.);
-        ui.ctx().request_repaint();
-    }
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // Leave the margins and vertical touch swipes to the scroll area.
+    let touch = ui.ctx().content_rect().width() < 880. || ui.input(|i| i.has_touch_screen());
+    let sense = if touch {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    };
+    let response = ui
+        .interact(plot, ui.id().with("sweep"), sense)
+        .on_hover_cursor(egui::CursorIcon::Crosshair);
+    let selection = if response.clicked() || response.dragged_by(egui::PointerButton::Primary) {
+        response.interact_pointer_pos().map(|q| {
+            let fraction = ((q.x - plot.left()) / plot.width()).clamp(0., 1.);
+            10f64.powf(5. * f64::from(fraction) - 3.)
+        })
+    } else {
+        None
+    };
+    let current = trace.value(reading);
+    let (mut lo, mut hi) = (current, current);
     for r in points {
         lo = lo.min(trace.value(r));
         hi = hi.max(trace.value(r));
     }
-    let pad = ((hi - lo) * 0.08).max(0.0001);
-    lo -= pad;
-    hi += pad;
+    let (lo, hi) = trace.axis_bounds(lo, hi);
     let y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
     if limit < 100. {
         p.rect_filled(
@@ -386,32 +413,82 @@ pub fn sweep(
             },
         );
     }
-    for (i, t) in ["1M", "10M", "100M", "1G", "10G", "100G"]
-        .iter()
-        .enumerate()
-    {
+    let full = ["1 MHz", "10 MHz", "100 MHz", "1 GHz", "10 GHz", "100 GHz"];
+    let short = ["1M", "10M", "100M", "1G", "10G", "100G"];
+    let labels = if plot.width() >= 340. { full } else { short };
+    for (i, t) in labels.iter().enumerate() {
         let u = plot.left() + plot.width() * i as f32 / 5.;
         p.line_segment([pos2(u, plot.top()), pos2(u, plot.bottom())], (0.8, GRID));
-        label(p, pos2(u, plot.bottom() + 6.), Align2::CENTER_TOP, t);
+        if plot.width() >= 190. || matches!(i, 0 | 2 | 5) {
+            label(p, pos2(u, plot.bottom() + 6.), Align2::CENTER_TOP, t);
+        }
     }
     let color = if matches!(trace, Trace::Inductance | Trace::S11) {
         BLUE
     } else {
         TEAL
     };
-    for pair in points.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        let pt = |r: &Reading| pos2(x(r.ghz), y(trace.value(r)));
-        let s = [pt(a), pt(b)];
-        if a.ghz <= limit || (a.ghz.log10() * 32.).round() as i32 % 2 == 0 {
-            p.line_segment(s, (2.2, color));
+    // Draw the exact selected sample, including narrow dips between sweep points.
+    let pt = |r: &Reading| pos2(x(r.ghz), y(trace.value(r)));
+    let q = pt(reading);
+    let mut line = Vec::new();
+    let mut extrapolated = Vec::new();
+    let boundary = x(limit);
+    let mut add = |v: Pos2| {
+        if v.x <= boundary {
+            line.push(v);
+        } else {
+            if extrapolated.is_empty()
+                && let Some(&prev) = line.last()
+            {
+                let edge = prev.lerp(v, (boundary - prev.x) / (v.x - prev.x));
+                if prev.x < boundary {
+                    line.push(edge);
+                }
+                extrapolated.push(edge);
+            }
+            extrapolated.push(v);
         }
-        if a.ghz <= *ghz && *ghz <= b.ghz {
-            let t = (x(*ghz) - s[0].x) / (s[1].x - s[0].x);
-            let q = s[0].lerp(s[1], t);
-            p.line_segment([pos2(q.x, plot.top()), pos2(q.x, plot.bottom())], (1., INK));
-            p.circle(q, 4.5, Color::WHITE, (2., color));
+    };
+    let split = points.partition_point(|r| r.ghz < reading.ghz);
+    for r in &points[..split] {
+        add(pt(r));
+    }
+    add(q);
+    for r in &points[split..] {
+        if r.ghz > reading.ghz {
+            add(pt(r));
+        }
+    }
+    if line.len() >= 2 {
+        p.add(Shape::line(line, (2.2, color)));
+    }
+    if extrapolated.len() >= 2 {
+        p.extend(Shape::dashed_line(
+            &extrapolated,
+            Stroke::new(2.2, color),
+            5.,
+            4.,
+        ));
+    }
+    p.line_segment([pos2(q.x, plot.top()), pos2(q.x, plot.bottom())], (1., INK));
+    p.circle(q, 4.5, Color::WHITE, (2., color));
+    selection
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_padding_respects_zero_without_clipping_samples() {
+        assert_eq!(Trace::Resistance.axis_bounds(1., 100.).0, 0.);
+        assert_eq!(Trace::S21.axis_bounds(-20., -0.002).1, 0.);
+        assert!(Trace::S11.axis_bounds(-10., 0.1).1 > 0.1);
+        assert!(Trace::Inductance.axis_bounds(-0.1, 3.).0 < -0.1);
+        for trace in [Trace::S21, Trace::Resistance] {
+            let (low, high) = trace.axis_bounds(0., 0.);
+            assert!(low < high);
         }
     }
 }

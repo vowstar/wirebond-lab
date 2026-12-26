@@ -10,13 +10,17 @@ fn main() -> eframe::Result {
         Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])
     });
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("WireBondLab")
+        .with_inner_size(size_override.unwrap_or([1280.0, 820.0]))
+        .with_min_inner_size([360.0, 480.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(wirebond_gui::APP_ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         persist_window: size_override.is_none(),
-        viewport: egui::ViewportBuilder::default()
-            .with_title("WireBondLab")
-            .with_inner_size(size_override.unwrap_or([1280.0, 820.0]))
-            .with_min_inner_size([360.0, 480.0]),
+        viewport,
         ..Default::default()
     };
 

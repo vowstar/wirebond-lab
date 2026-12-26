@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 eframe.workspace = true
 egui.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 wirebond-core = { path = "../wirebond-core" }
 wirebond-render = { path = "../wirebond-render" }

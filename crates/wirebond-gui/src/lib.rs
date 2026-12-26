@@ -1,16 +1,44 @@
 mod fonts;
 mod theme;
-use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Slider, Ui, vec2};
+use egui::{Align, Frame, Layout, RichText, ScrollArea, Slider, Ui, vec2};
 use theme::{ACCENT_TEXT, AMBER, TEXT_MUTED, section, separator};
-use wirebond_core::{Geometry, Metal, Model, Reading};
+use wirebond_core::{Error, Geometry, Metal, Model, Reading};
 use wirebond_render::{Camera, Trace};
 
-#[derive(Clone, Copy)]
+pub const APP_ICON: &[u8] = include_bytes!("../../../assets/icon.png");
+const LANGUAGE: &str = "wirebondlab.language";
+
+#[derive(Clone, Copy, PartialEq)]
 struct Lang(bool);
 impl Lang {
     fn pick(self, zh: &'static str, en: &'static str) -> &'static str {
         if self.0 { zh } else { en }
     }
+    fn sync_document(self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            doc.set_title(self.pick(
+                "WireBondLab 键合线分析",
+                "WireBondLab - 3D Bond Wire Parasitic Calculator",
+            ));
+            if let Some(root) = doc.document_element() {
+                let _ = root.set_attribute("lang", self.pick("zh-CN", "en"));
+            }
+            if let Some(canvas) = doc.get_element_by_id("wirebond_canvas") {
+                let _ = canvas.set_attribute(
+                    "aria-label",
+                    self.pick("WireBondLab 键合线分析工作区", "WireBondLab workspace"),
+                );
+            }
+            if let Some(help) = doc.get_element_by_id("canvas_instructions") {
+                help.set_text_content(Some(self.pick(
+                    "用 Tab 和 Shift+Tab 切换控件，按 Enter 或空格激活，左右方向键调整滑块。",
+                    "Use Tab and Shift+Tab to move between controls, Enter or Space to activate them, and the arrow keys to adjust sliders."
+                )));
+            }
+        }
+    }
+
     fn system() -> Self {
         #[cfg(target_arch = "wasm32")]
         let locale = web_sys::window().and_then(|w| w.navigator().language());
@@ -30,7 +58,10 @@ pub struct WireBondLabApp {
     trace: Trace,
     ghz: f64,
     cache: Option<(Model, Vec<Reading>)>,
+    copy_format: &'static str,
     copied_until: f64,
+    logo: Option<egui::TextureHandle>,
+    before_reset: Option<(Geometry, Camera, Trace, f64)>,
 }
 
 fn title(ui: &mut Ui, s: &str) {
@@ -42,24 +73,74 @@ fn hint(ui: &mut Ui, s: impl Into<String>) {
 fn datum(ui: &mut Ui, s: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(s).size(13.).color(TEXT_MUTED)).extend());
 }
-fn field_name(ui: &mut Ui, name: &str) {
+fn field_name(ui: &mut Ui, name: &str) -> egui::Id {
     ui.allocate_ui_with_layout(vec2(95., 30.), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(95.);
-        ui.label(name);
-    });
+        ui.label(name).id
+    })
+    .inner
 }
 fn param(ui: &mut Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, unit: &str) {
     ui.horizontal(|ui| {
-        field_name(ui, name);
+        let label = field_name(ui, name);
         ui.spacing_mut().slider_width = (ui.available_width() - 94.).max(46.);
         ui.add(
             Slider::new(v, range)
                 .suffix(unit)
                 .step_by(if unit.is_empty() { 0.1 } else { 1. })
                 .max_decimals(if unit.is_empty() { 1 } else { 0 }),
-        );
+        )
+        .labelled_by(label);
     });
 }
+fn fix_dimension(ui: &mut Ui, l: Lang, name: &str, value: &mut f64, bound: f64) {
+    let minimum = bound.floor() + 1.;
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(
+            theme::CORAL,
+            if l.0 {
+                format!("{name}为 {value} µm，须大于 {bound} µm。")
+            } else {
+                format!("{name} is {value} µm. It must exceed {bound} µm.")
+            },
+        );
+        let action = l.pick("设为", "Set to");
+        if ui.button(format!("{action} {minimum} µm")).clicked() {
+            *value = minimum;
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
+fn choice(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
+    let text = if selected {
+        RichText::new(label).color(egui::Color32::WHITE).strong()
+    } else {
+        RichText::new(label)
+    };
+    let button = egui::Button::new(text)
+        .selected(selected)
+        .min_size(vec2(32., 32.));
+    ui.add(if selected {
+        button.fill(ACCENT_TEXT)
+    } else {
+        button
+    })
+}
+
+fn frequency(ghz: f64) -> String {
+    let (number, unit) = if ghz < 1. {
+        (ghz * 1000., "MHz")
+    } else {
+        (ghz, "GHz")
+    };
+    let digits = format!("{number:.5}");
+    format!(
+        "{} {unit}",
+        digits.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
 fn value(ui: &mut Ui, s: &str, v: String, unit: &str, accent: bool) {
     hint(ui, s);
     ui.horizontal(|ui| {
@@ -83,9 +164,31 @@ impl WireBondLabApp {
     pub fn new(ctx: &eframe::CreationContext<'_>) -> Self {
         fonts::install(&ctx.egui_ctx);
         theme::install(&ctx.egui_ctx);
+        let lang = match ctx.storage.and_then(|s| s.get_string(LANGUAGE)).as_deref() {
+            Some("zh") => Lang(true),
+            Some("en") => Lang(false),
+            _ => Lang::system(),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let lang = if std::env::var_os("WIREBOND_LANG").is_some() {
+            Lang::system()
+        } else {
+            lang
+        };
+        lang.sync_document();
+        let logo = image::load_from_memory(APP_ICON).ok().map(|icon| {
+            let rgba = icon.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            ctx.egui_ctx.load_texture(
+                "wirebond",
+                egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                egui::TextureOptions::LINEAR,
+            )
+        });
         Self {
+            logo,
             ghz: 1.,
-            lang: Some(Lang::system()),
+            lang: Some(lang),
             ..Self::default()
         }
     }
@@ -93,7 +196,10 @@ impl WireBondLabApp {
         section(ui, 12, |ui| {
             ui.set_width(ui.available_width());
             let g = &mut self.geometry;
-            title(ui, l.pick("键合线", "Bond wires"));
+            ui.horizontal_wrapped(|ui| {
+                title(ui, l.pick("键合线", "Bond wires"));
+                hint(ui, l.pick("点数值可直接输入", "Click a value to type"));
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().button_padding.x = 10.;
                 for (m, s) in [
@@ -101,14 +207,16 @@ impl WireBondLabApp {
                     (Metal::Copper, l.pick("铜 Cu", "Copper")),
                     (Metal::Aluminium, l.pick("铝 Al", "Aluminium")),
                 ] {
-                    ui.selectable_value(&mut g.metal, m, s);
+                    if choice(ui, g.metal == m, s).clicked() {
+                        g.metal = m;
+                    }
                 }
             });
             separator(ui);
             ui.horizontal(|ui| {
-                field_name(ui, l.pick("并联根数", "Wires"));
+                let label = field_name(ui, l.pick("并联根数", "Wires"));
                 ui.spacing_mut().slider_width = (ui.available_width() - 94.).max(46.);
-                ui.add(Slider::new(&mut g.count, 1..=6));
+                ui.add(Slider::new(&mut g.count, 1..=6)).labelled_by(label);
             });
             param(
                 ui,
@@ -126,6 +234,15 @@ impl WireBondLabApp {
                     " µm",
                 );
             });
+            if g.count > 1 && g.pitch <= g.diameter {
+                ui.colored_label(
+                    theme::CORAL,
+                    l.pick(
+                        "中心距必须大于线径。",
+                        "Pitch must exceed the wire diameter.",
+                    ),
+                );
+            }
             separator(ui);
             title(ui, l.pick("弧线与回流", "Loop & return"));
             param(
@@ -150,6 +267,15 @@ impl WireBondLabApp {
                 10.0..=1000.0,
                 " µm",
             );
+            if g.clearance <= g.diameter / 2. {
+                ui.colored_label(
+                    theme::CORAL,
+                    l.pick(
+                        "低端离地必须大于线半径。",
+                        "Lead height must exceed the wire radius.",
+                    ),
+                );
+            }
             param(
                 ui,
                 l.pick("相对介电常数", "Dielectric εr"),
@@ -163,52 +289,81 @@ impl WireBondLabApp {
                 l.pick("计入两端垂直馈线的电感", "Include vertical port inductance"),
             );
             separator(ui);
-            title(ui, l.pick("工作频率", "Frequency"));
+            let freq_label = ui
+                .label(
+                    RichText::new(l.pick("工作频率", "Frequency"))
+                        .size(17.)
+                        .strong(),
+                )
+                .id;
             ui.spacing_mut().slider_width = (ui.available_width() - 108.).max(60.);
             ui.add(
                 Slider::new(&mut self.ghz, 0.001..=100.)
                     .logarithmic(true)
                     .suffix(" GHz")
                     .max_decimals(5),
-            );
+            )
+            .labelled_by(freq_label);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().button_padding.x = 7.;
+                let compact = ui.available_width() < 290.;
+                ui.spacing_mut().button_padding.x = if compact { 3. } else { 5. };
+                ui.spacing_mut().item_spacing.x = 4.;
+                if compact {
+                    hint(ui, "GHz");
+                }
                 for f in [0.01, 0.1, 1., 5., 10.] {
-                    if ui
-                        .add(egui::Button::new(format!("{f}")).min_size(vec2(38., 28.)))
-                        .clicked()
-                    {
+                    let caption = if compact {
+                        format!("{f}")
+                    } else {
+                        frequency(f)
+                    };
+                    if choice(ui, (self.ghz - f).abs() < 1e-10, &caption).clicked() {
                         self.ghz = f;
                     }
                 }
             });
             separator(ui);
-            ui.collapsing(l.pick("模型假设","Model assumptions"),|ui|{
+            egui::CollapsingHeader::new(l.pick("模型假设","Model assumptions")).id_salt("assumptions").show(ui, |ui|{
                 hint(ui,l.pick("理想无限回流地，均匀介质，室温圆线。芯片端为球焊点，引脚端为楔形焊点。未计入焊点、焊盘、引脚、邻近效应、地损耗、介质损耗与辐射。","Infinite perfect return plane. Uniform dielectric. Round wires at room temperature. The die ball bond, lead stitch bond, pads and leads are visual guides. Proximity, ground loss, dielectric loss and radiation are omitted."));
                 hint(ui,l.pick("可选馈线按同线径理想导体计入磁耦合，不加电阻和电容。","Optional vertical paths use the wire radius for magnetic coupling. They add no loss or capacitance."));
                 hint(ui,l.pick("分段细线积分与镜像法，圆线内部阻抗，均匀线电荷电容，50 Ω 双端口 π 型网络。","Segment integrals and images, round-wire internal impedance, uniform line charge and a 50 Ω two-port π network."));
             });
         });
     }
-    fn header(&mut self, ui: &mut Ui, l: Lang) {
+    fn reset_or_restore(&mut self) {
+        if let Some((geometry, camera, trace, ghz)) = self.before_reset.take() {
+            self.geometry = geometry;
+            self.camera = camera;
+            self.trace = trace;
+            self.ghz = ghz;
+        } else if !self.at_defaults() {
+            self.before_reset = Some((self.geometry, self.camera, self.trace, self.ghz));
+            self.geometry = Geometry::default();
+            self.camera = Camera::default();
+            self.trace = Trace::default();
+            self.ghz = 1.;
+        }
+        self.copied_until = 0.;
+    }
+
+    fn at_defaults(&self) -> bool {
+        self.geometry == Geometry::default()
+            && self.camera == Camera::default()
+            && self.trace == Trace::default()
+            && self.ghz == 1.
+    }
+
+    fn header(&mut self, ui: &mut Ui, l: Lang, frame: &mut eframe::Frame) {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(32., 32.), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 6., theme::TEXT);
-            let a = r.min + vec2(6., 19.);
-            let b = a + vec2(20., 0.);
-            let gold = Color32::from_rgb(255, 202, 82);
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [a, a - vec2(0., 17.), b - vec2(9., 13.), b],
-                false,
-                Color32::TRANSPARENT,
-                (2., gold),
-            ));
-            for q in [a, b] {
-                p.circle_filled(q, 2.3, gold);
+            if let Some(icon) = &self.logo {
+                ui.image((icon.id(), vec2(32., 32.)));
             }
-            p.line_segment([a + vec2(-2., 5.), b + vec2(2., 5.)], (1.5, Color32::WHITE));
-            ui.label(RichText::new("WireBondLab").size(20.).strong());
+            let brand_size = if ui.available_width() < 285. {
+                16.
+            } else {
+                20.
+            };
+            ui.label(RichText::new("WireBondLab").size(brand_size).strong());
             if ui.available_width() > 540. {
                 separator(ui);
                 hint(
@@ -222,67 +377,89 @@ impl WireBondLabApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().button_padding.x = 8.;
                 if ui.button(l.pick("EN", "中文")).clicked() {
-                    self.lang = Some(Lang(!l.0));
-                    #[cfg(target_arch = "wasm32")]
-                    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                        doc.set_title(Lang(!l.0).pick(
-                            "WireBondLab 键合线分析",
-                            "WireBondLab - 3D Bond Wire Parasitic Calculator",
-                        ));
-                        if let Some(root) = doc.document_element() {
-                            let _ = root.set_attribute("lang", l.pick("en", "zh-CN"));
-                        }
+                    let next = Lang(!l.0);
+                    self.lang = Some(next);
+                    next.sync_document();
+                    if let Some(store) = frame.storage_mut() {
+                        store.set_string(LANGUAGE, next.pick("zh", "en").to_owned());
+                        store.flush();
                     }
                     ui.ctx().request_repaint();
                 }
-                if ui.button(l.pick("重置", "Reset")).clicked() {
-                    *self = Self {
-                        ghz: 1.,
-                        lang: self.lang,
-                        ..Self::default()
-                    };
+                let undo = self.before_reset.is_some();
+                let label = if undo {
+                    l.pick("撤销重置", "Undo reset")
+                } else {
+                    l.pick("重置", "Reset")
+                };
+                if ui.button(label).clicked() {
+                    self.reset_or_restore();
                 }
             });
         });
     }
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self) -> Result<(), Error> {
         if self
             .cache
             .as_ref()
             .is_some_and(|(m, _)| m.geometry() == self.geometry)
         {
-            return true;
+            return Ok(());
         }
-        let Ok(m) = Model::new(self.geometry) else {
-            return false;
-        };
-        let Ok(points) = (0..=160)
+        let m = Model::new(self.geometry)?;
+        let points = (0..=160)
             .map(|i| m.at(10f64.powf(i as f64 / 32. - 3.)))
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return false;
-        };
+            .collect::<Result<Vec<_>, _>>()?;
         self.cache = Some((m, points));
-        true
+        Ok(())
     }
 
     fn workspace(&mut self, ui: &mut Ui, l: Lang, narrow: bool, height: f32) {
-        if !self.refresh() {
-            ui.colored_label(
-                theme::CORAL,
-                l.pick(
-                    "无法计算。中心距须大于线径，低端离地须大于半径。",
-                    "Cannot solve. Pitch must exceed diameter and lead height must exceed radius.",
-                ),
-            );
+        if let Err(error) = self.refresh() {
+            section(ui, 12, |ui| {
+                title(ui, l.pick("暂时无法计算", "No result"));
+                if error == Error::Overlap {
+                    let g = &mut self.geometry;
+                    let d = g.diameter;
+                    if g.count > 1 && g.pitch <= d {
+                        fix_dimension(ui, l, l.pick("中心距", "Pitch"), &mut g.pitch, d);
+                    }
+                    if g.clearance <= d / 2. {
+                        fix_dimension(
+                            ui,
+                            l,
+                            l.pick("低端离地", "Lead height"),
+                            &mut g.clearance,
+                            d / 2.,
+                        );
+                    }
+                } else {
+                    ui.colored_label(
+                        theme::CORAL,
+                        l.pick(
+                            "无法求解当前模型，请检查尺寸或重置。",
+                            "The model could not be solved. Check dimensions or reset.",
+                        ),
+                    );
+                }
+            });
             return;
         }
         let Some((m, points)) = &self.cache else {
             return;
         };
         let g = self.geometry;
-        let Ok(r) = m.at(self.ghz) else { return };
+        let Ok(r) = m.at(self.ghz) else {
+            ui.colored_label(
+                theme::CORAL,
+                l.pick(
+                    "当前频点无法求解，请调整频率。",
+                    "Cannot solve at this frequency. Choose another frequency.",
+                ),
+            );
+            return;
+        };
         let limit = m.limit_ghz();
         let pair = g.count > 1;
         let width = ui.available_width();
@@ -302,20 +479,26 @@ impl WireBondLabApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().button_padding.x = 8.;
-                    if ui.button(l.pick("俯视", "Top")).clicked() {
-                        self.camera = Camera {
-                            yaw: 0.,
-                            elevation: std::f32::consts::FRAC_PI_2,
-                        };
-                    }
-                    if ui.button(l.pick("侧视", "Side")).clicked() {
-                        self.camera = Camera {
-                            yaw: 0.,
-                            elevation: 0.,
-                        };
-                    }
-                    if ui.button("3D").clicked() {
-                        self.camera = Camera::default();
+                    let top = Camera {
+                        yaw: 0.,
+                        elevation: std::f32::consts::FRAC_PI_2,
+                    };
+                    let side = Camera {
+                        yaw: 0.,
+                        elevation: 0.,
+                    };
+                    for (camera, name, selected) in [
+                        (top, l.pick("俯视", "Top"), self.camera == top),
+                        (side, l.pick("侧视", "Side"), self.camera == side),
+                        (
+                            Camera::default(),
+                            "3D",
+                            self.camera != side && self.camera != top,
+                        ),
+                    ] {
+                        if choice(ui, selected, name).clicked() {
+                            self.camera = camera;
+                        }
                     }
                 });
             });
@@ -341,7 +524,15 @@ impl WireBondLabApp {
                 separator(ui);
                 datum(
                     ui,
-                    format!("{}  {:.3} nH", l.pick("单线自感", "Self L"), r.single_l),
+                    format!(
+                        "{}  {:.3} nH",
+                        if g.vertical_ports {
+                            l.pick("单线回路", "Single loop L")
+                        } else {
+                            l.pick("单线自感", "Self L")
+                        },
+                        r.single_l
+                    ),
                 );
                 if pair {
                     let mutual = m.external[0][1];
@@ -371,21 +562,24 @@ impl WireBondLabApp {
                         l.pick("单线等效", "Single wire")
                     },
                 );
-                hint(
-                    ui,
-                    format!(
-                        "{} GHz",
-                        format!("{:.5}", r.ghz)
-                            .trim_end_matches('0')
-                            .trim_end_matches('.')
-                    ),
-                );
+                if r.ghz > limit {
+                    ui.colored_label(
+                        AMBER,
+                        format!(
+                            "{} · {}",
+                            frequency(r.ghz),
+                            l.pick("外推值", "Extrapolated")
+                        ),
+                    );
+                } else {
+                    hint(ui, frequency(r.ghz));
+                }
                 if pair {
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!(
                                 "{}  {:.1}%",
-                                l.pick("比单线降低", "L reduction vs one wire"),
+                                l.pick("电感比单线降低", "L reduction vs one wire"),
                                 100. * (1. - r.l / r.single_l)
                             ))
                             .size(13.)
@@ -428,15 +622,6 @@ impl WireBondLabApp {
                     }
                 });
             }
-            if self.ghz > limit {
-                ui.colored_label(
-                    AMBER,
-                    l.pick(
-                        "超出集总近似建议范围，请用全波求解器复核。",
-                        "Beyond the lumped range. Check with a full-wave solver.",
-                    ),
-                );
-            }
             if (pair && g.pitch < 3. * g.diameter)
                 || g.clearance < g.diameter * 1.5
                 || g.span < g.diameter * 10.
@@ -455,56 +640,70 @@ impl WireBondLabApp {
                     (Trace::S11, "S11"),
                     (Trace::S21, "S21"),
                 ] {
-                    ui.selectable_value(&mut self.trace, t, s);
+                    if choice(ui, self.trace == t, s).clicked() {
+                        self.trace = t;
+                    }
                 }
                 ui.colored_label(
                     ACCENT_TEXT,
                     format!("{:.4} {}", self.trace.value(&r), self.trace.unit()),
                 );
             });
-            wirebond_render::sweep(
+            if let Some(selected) = wirebond_render::sweep(
                 ui,
                 points,
                 self.trace,
                 limit,
-                &mut self.ghz,
+                &r,
                 if narrow {
                     164.
                 } else {
                     (height * 0.23 - 54.).clamp(125., 350.)
                 },
-            );
+            ) {
+                self.ghz = selected;
+                ui.ctx().request_repaint();
+            }
             ui.horizontal_wrapped(|ui| {
                 hint(
                     ui,
-                    l.pick("点击曲线区域选频 · Hz", "Click plot to tune · Hz"),
+                    if compact {
+                        l.pick("点图选频 · Hz", "Tap plot · Hz")
+                    } else {
+                        l.pick("点图选频", "Click plot to tune")
+                    },
                 );
                 if limit < 100. {
-                    ui.colored_label(
-                        AMBER,
-                        format!(
-                            "{} {:.2} GHz",
-                            l.pick("虚线超出建议上限", "Dashed beyond"),
-                            limit
-                        ),
-                    );
+                    let note = if r.ghz > limit {
+                        l.pick(
+                            "外推值，请用全波求解器复核。建议上限",
+                            "Extrapolated. Check with a full-wave solver. Limit",
+                        )
+                    } else {
+                        l.pick("虚线为外推，建议上限", "Dashed beyond")
+                    };
+                    let message = format!("{note} {limit:.2}\u{a0}GHz");
+                    ui.colored_label(AMBER, message);
                 }
                 if matches!(self.trace, Trace::S11 | Trace::S21) {
-                    hint(ui, "Z0 = 50 Ω");
+                    datum(ui, "Z0 = 50 Ω");
                 }
             });
         });
         section(ui, 6, |ui| {
             ui.set_width(ui.available_width());
-            ui.collapsing(l.pick("矩阵与导出", "Matrices & export"), |ui| {
+            egui::CollapsingHeader::new(l.pick("矩阵与导出", "Matrices & export")).id_salt("exports").show(ui, |ui| {
                 hint(ui, format!(
                     "{} {:.3} µm    S11 {:.3} dB    S21 {:.4} dB",
                     l.pick("趋肤深度", "Skin depth"), r.skin,
                     Reading::db(r.s11), Reading::db(r.s21)
                 ));
+                if r.ghz > limit {
+                    ui.colored_label(AMBER, l.pick("CSV 和 SPICE 将使用外推值。", "CSV and SPICE will use extrapolated values."));
+                }
                 hint(ui, l.pick(
-                    "矩阵和 SPICE 取当前频率。S2P 仅含建议范围内的扫频点。L 含内部电感，线间电容取 Maxwell 矩阵非对角元的相反数。",
-                    "Matrix and SPICE use the current frequency. S2P omits extrapolation. L includes internal inductance. Pair C is the negative off-diagonal of the Maxwell matrix."
+                    "CSV 电阻用 Ω。矩阵和 SPICE 取当前频率。S2P 仅含建议范围内的扫频点。L 含内部电感，线间电容取 Maxwell 矩阵非对角元的相反数。",
+                    "CSV uses Ω for R. Matrix and SPICE use the current frequency. S2P omits extrapolation. L includes internal inductance. Pair C is the negative off-diagonal of the Maxwell matrix."
                 ));
                 ui.horizontal_wrapped(|ui| {
                     for (index, name) in [
@@ -513,6 +712,7 @@ impl WireBondLabApp {
                         l.pick("复制 S2P", "Copy S2P")
                     ].iter().enumerate() {
                         if ui.button(*name).clicked() {
+                            self.copy_format = ["CSV", "SPICE", "S2P"][index];
                             ui.ctx().copy_text(match index {
                                 0 => m.csv(&r),
                                 1 => m.spice(&r),
@@ -522,7 +722,7 @@ impl WireBondLabApp {
                         }
                     }
                     if self.copied_until > ui.input(|i| i.time) {
-                        hint(ui, l.pick("已请求复制", "Copy requested"));
+                        hint(ui, format!("{} · {}", self.copy_format, l.pick("已请求复制", "Copy requested")));
                         ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
                     }
                 });
@@ -548,7 +748,7 @@ impl WireBondLabApp {
     }
 }
 impl eframe::App for WireBondLabApp {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let lang = self.lang.unwrap_or_else(Lang::system);
         egui::Panel::top("toolbar")
             .resizable(false)
@@ -558,7 +758,7 @@ impl eframe::App for WireBondLabApp {
                     .fill(theme::SURFACE)
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
-            .show(ui, |ui| self.header(ui, lang));
+            .show(ui, |ui| self.header(ui, lang, frame));
         let narrow = ui.available_width() < 880.;
         if !narrow {
             egui::Panel::left("inputs")
@@ -576,7 +776,13 @@ impl eframe::App for WireBondLabApp {
             .frame(Frame::new().fill(theme::CANVAS).inner_margin(10))
             .show(ui, |ui| {
                 let height = ui.available_height();
-                ScrollArea::vertical().id_salt("results").show(ui, |ui| {
+                // egui chooses the drag target from the previous frame.
+                // Register scrolling before the first touch reaches the plot.
+                let mut results = ScrollArea::vertical().id_salt("results");
+                if narrow {
+                    results = results.scroll_source(egui::scroll_area::ScrollSource::ALL);
+                }
+                results.show(ui, |ui| {
                     if narrow {
                         egui::CollapsingHeader::new(
                             lang.pick("调整几何、材料与频率", "Geometry, material & frequency"),
@@ -587,5 +793,70 @@ impl eframe::App for WireBondLabApp {
                     self.workspace(ui, lang, narrow, height);
                 });
             });
+        if self.before_reset.is_some() && !self.at_defaults() {
+            self.before_reset = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> WireBondLabApp {
+        WireBondLabApp {
+            ghz: 1.,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reset_is_reversible_without_changing_language() {
+        let mut app = app();
+        app.geometry.metal = Metal::Copper;
+        app.geometry.vertical_ports = true;
+        app.ghz = 0.01;
+        app.trace = Trace::S21;
+        app.camera.yaw = -0.42;
+        let original = app.geometry;
+        app.reset_or_restore();
+        assert!(app.at_defaults());
+        app.lang = Some(Lang(true));
+        app.reset_or_restore();
+        assert_eq!(app.geometry, original);
+        assert_eq!(app.ghz, 0.01);
+        assert_eq!(app.camera.yaw, -0.42);
+        assert!(app.lang == Some(Lang(true)));
+        assert!(app.trace == Trace::S21);
+        assert!(app.before_reset.is_none());
+    }
+
+    #[test]
+    fn invalid_geometry_reports_overlap_and_recovers() {
+        let mut app = app();
+        assert!(app.refresh().is_ok());
+        app.geometry.pitch = app.geometry.diameter;
+        assert_eq!(app.refresh(), Err(Error::Overlap));
+        app.geometry.count = 1;
+        assert!(app.refresh().is_ok());
+        app.geometry.clearance = app.geometry.diameter / 2.;
+        assert_eq!(app.refresh(), Err(Error::Overlap));
+        app.geometry.clearance = 13.;
+        assert!(app.refresh().is_ok());
+    }
+
+    #[test]
+    fn labels_keep_frequency_units_and_significant_digits() {
+        assert_eq!(frequency(0.001), "1 MHz");
+        assert_eq!(frequency(0.12345), "123.45 MHz");
+        assert_eq!(frequency(1.), "1 GHz");
+        assert_eq!(frequency(10.001), "10.001 GHz");
+        assert_eq!(frequency(100.), "100 GHz");
+    }
+
+    #[test]
+    fn bundled_icon_is_a_square_png() {
+        let icon = image::load_from_memory(APP_ICON).expect("valid icon");
+        assert_eq!((icon.width(), icon.height()), (128, 128));
     }
 }

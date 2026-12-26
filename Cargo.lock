@@ -3995,19 +3995,20 @@ dependencies = [
 
 [[package]]
 name = "wirebond-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "num-complex",
 ]
 
 [[package]]
 name = "wirebond-gui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ab_glyph",
  "eframe",
  "egui",
  "env_logger",
+ "image",
  "log",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4017,7 +4018,7 @@ dependencies = [
 
 [[package]]
 name = "wirebond-render"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "egui",
  "wirebond-core",

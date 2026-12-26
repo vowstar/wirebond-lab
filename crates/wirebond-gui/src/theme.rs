@@ -9,7 +9,7 @@ pub const CANVAS: Color32 = Color32::from_rgb(247, 251, 255);
 pub const SURFACE: Color32 = Color32::from_rgb(255, 255, 255);
 pub const SURFACE_RAISED: Color32 = Color32::from_rgb(242, 248, 254);
 pub const BORDER: Color32 = Color32::from_rgb(184, 209, 232);
-pub const CONTROL_BORDER: Color32 = Color32::from_rgb(107, 138, 164);
+pub const CONTROL_BORDER: Color32 = Color32::from_rgb(93, 124, 150);
 pub const TEXT: Color32 = Color32::from_rgb(34, 73, 110);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(82, 114, 139);
 pub const ACCENT: Color32 = Color32::from_rgb(52, 136, 214);
@@ -120,7 +120,7 @@ pub fn install(context: &Context) {
     visuals.hyperlink_color = ACCENT_TEXT;
     visuals.warn_fg_color = AMBER;
     visuals.error_fg_color = CORAL;
-    visuals.selection.bg_fill = ACCENT_SOFT;
+    visuals.selection.bg_fill = Color32::from_rgb(193, 223, 249);
     visuals.selection.stroke = Stroke::new(1.0, ACCENT_TEXT);
     visuals.slider_trailing_fill = true;
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
