@@ -52,3 +52,14 @@ A symmetric π network places Cbundle/2 at each end of Zparallel. Both ports use
 | CSV | Per-wire matrices at the selected frequency in Ω, nH and fF. The screen shows mΩ. |
 | SPICE | Parallel π circuit with R and L fixed at the selected frequency. |
 | S2P | Complex S parameters within the recommended band. |
+
+## Accuracy
+
+At 1 GHz, a single 30 µm PEC wire in air spanned 1 mm with both ends 100 µm high, a 120 µm rise and round vertical posts.
+
+| Quantity | openEMS | WireBondLab | Difference |
+| --- | ---: | ---: | ---: |
+| External loop inductance | 0.7935 nH | 0.7526 nH | −5.2% |
+| Capacitance | 26.288 fF | 20.836 fF | −20.7% |
+
+The [openEMS fixture](../scripts/validate_openems.m) includes port and post charge. These differences apply to this geometry only. Use a field solver for pad and lead parasitics, finite returns, proximity effect, dielectric loss or radiation.
