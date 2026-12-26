@@ -6,6 +6,10 @@ export WIREBOND_LANG="${2:-zh}" LP_NUM_THREADS=2
 out="${1:-private/captures}"
 mkdir -p "$out"
 cargo build --locked -p wirebond-gui
+# Capture defaults without restoring the user's saved panels or scroll offsets.
+XDG_DATA_HOME="$(mktemp -d)"
+export XDG_DATA_HOME
+trap 'rm -rf -- "$XDG_DATA_HOME"' EXIT
 for view in desktop narrow; do
   export WIREBOND_WINDOW=1280x820
   if [[ $view == narrow ]]; then export WIREBOND_WINDOW=390x1250; fi
