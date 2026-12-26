@@ -1,0 +1,36 @@
+[package]
+name = "wirebond-gui"
+description = "Native and WebAssembly interface for WireBondLab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+log.workspace = true
+wirebond-core = { path = "../wirebond-core" }
+wirebond-render = { path = "../wirebond-render" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "Navigator",
+    "Window",
+] }
+
+[lints]
+workspace = true
+
+
+[dev-dependencies]
+ab_glyph = "0.2"

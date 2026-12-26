@@ -1,0 +1,13 @@
+[package]
+name = "wirebond-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui.workspace = true
+wirebond-core = { path = "../wirebond-core" }
