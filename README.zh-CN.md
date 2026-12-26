@@ -11,7 +11,7 @@
   <a href="https://vowstar.github.io/wirebond-lab/"><strong>在浏览器中打开</strong></a> ·
   <a href="https://github.com/vowstar/wirebond-lab/releases/latest/download/WireBondLab.html">离线单文件</a> ·
   <a href="https://github.com/vowstar/wirebond-lab/releases/latest">桌面版</a> ·
-  <a href="https://github.com/vowstar/wirebond-lab/releases/download/v0.1.2/WireBondLab-guide.html">中文图解</a>
+  <a href="https://github.com/vowstar/wirebond-lab/releases/latest/download/WireBondLab-guide.html">中文图解</a>
 </p>
 
 ![金线的三维和俯视图，芯片端为球焊点，引脚端为楔形焊点](https://github.com/user-attachments/assets/ccc5ffb2-459e-4db8-b9a1-e2a193045e93)

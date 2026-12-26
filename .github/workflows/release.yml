@@ -125,7 +125,7 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [native, web]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
