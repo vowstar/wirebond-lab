@@ -14,7 +14,7 @@
   <a href="docs/model.md">Model notes</a>
 </p>
 
-![3D and top views of gold wires with a ball bond on the die and a stitch bond on the lead](https://github.com/user-attachments/assets/538ad1a9-a12e-40b0-8f29-231ff8128f57)
+![3D and top views of gold wires with a ball bond on the die and a stitch bond on the lead](https://github.com/user-attachments/assets/c01bda5e-4c62-4014-a7f7-01f9284addb1)
 
 **How much inductance does a second wire save?** With the default pair of gold wires at 1 GHz, the answer is **34.6%**. Change the pitch and watch the mutual inductance and the parallel result move together.
 
@@ -26,6 +26,8 @@ WireBondLab runs the same Rust calculations on your desktop and in your browser.
 2. Choose **Top** to see the round ball bond on the die and the flattened stitch bond on the lead. Vary **Pitch** from 50 to 400 µm. Watch **Adjacent M** and **Wire L**. Switch to one wire to check the baseline.
 3. Choose **L**, **R**, **S11** or **S21** and click the plot to read a frequency. The dashed segment marks extrapolation.
 4. Expand **Matrices & export** to copy a CSV matrix, a SPICE subcircuit at the selected frequency or Touchstone S2P data within the recommended band.
+
+Click a number beside a slider to type a value. If you reset by mistake, choose **Undo reset** before changing a setting or the view. Resistance appears in mΩ on screen and in Ω in the CSV.
 
 ## Set the geometry
 
