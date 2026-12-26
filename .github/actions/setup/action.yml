@@ -1,0 +1,30 @@
+name: Start memory monitor and restore Rust cache
+description: Only for a dedicated GitHub-hosted VM
+inputs:
+  cache:
+    description: Cargo build profile or target to cache
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Start job memory monitor
+      shell: bash
+      run: node scripts/runner-memory.cjs "${{ runner.environment }}"
+    - if: inputs.cache != ''
+      shell: bash
+      id: rust
+      run: |
+        rustup default stable
+        echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
+        echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+    - if: inputs.cache != ''
+      uses: actions/cache@v5
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cache/trunk
+          target
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ inputs.cache }}-${{ hashFiles('Cargo.lock') }}

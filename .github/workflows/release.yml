@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*.*.*"
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  verify-tag:
+    name: Verify release version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup
+      - name: Match tag to Cargo version
+        if: github.ref_type == 'tag'
+
+        shell: bash
+        run: |
+          release_version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
+          if [[ "${GITHUB_REF_NAME}" != "v${release_version}" ]]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo version ${release_version}" >&2
+            exit 1
+          fi
+
+  native:
+    name: Build ${{ matrix.asset_suffix }}
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: wirebond-gui
+            asset_suffix: linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: wirebond-gui.exe
+            asset_suffix: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary: wirebond-gui
+            asset_suffix: macos-aarch64
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup
+        with:
+          cache: native
+      - name: Install native target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build native application
+        run: cargo build --release --locked --package wirebond-gui --target ${{ matrix.target }}
+
+      - name: Package Unix application
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p package/LICENSES release-assets
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" \
+            package/wirebond-lab
+          cp LICENSE-APACHE LICENSE-MIT package/
+          cp LICENSES/* package/LICENSES/
+          chmod +x package/wirebond-lab
+          tar -czf \
+            "release-assets/wirebond-lab-${GITHUB_REF_NAME}-${{ matrix.asset_suffix }}.tar.gz" \
+            -C package .
+
+      - name: Package Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package/LICENSES, release-assets
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "package/wirebond-lab.exe"
+          Copy-Item -Path LICENSE-APACHE, LICENSE-MIT -Destination package/
+          Copy-Item -Path LICENSES/* -Destination package/LICENSES/
+          Compress-Archive -Path package/* -DestinationPath "release-assets/wirebond-lab-${env:GITHUB_REF_NAME}-${{ matrix.asset_suffix }}.zip"
+
+      - name: Upload native asset
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-asset-${{ matrix.asset_suffix }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  web:
+    name: Build WebAssembly bundle
+    needs: verify-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup
+        with:
+          cache: web
+      - uses: ./.github/actions/web
+
+      - name: Package WebAssembly site
+        run: |
+          mkdir release-assets
+          cp dist/WireBondLab.html release-assets/
+          cd dist
+          zip -qr "../release-assets/wirebond-lab-${GITHUB_REF_NAME}-web.zip" .
+
+      - name: Upload WebAssembly asset
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-asset-web
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs: [native, web]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+      - name: Download release assets
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-asset-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum WireBondLab.html wirebond-lab-* > SHA256SUMS
+
+      - name: Publish tagged assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag \
+            --title "WireBondLab ${GITHUB_REF_NAME#v}" --notes-from-tag

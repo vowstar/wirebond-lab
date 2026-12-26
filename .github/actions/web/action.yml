@@ -1,0 +1,25 @@
+name: Build and test the browser application
+description: Produce and exercise both the cached site and the standalone file
+runs:
+  using: composite
+  steps:
+    - name: Install verified Trunk binary
+      shell: bash
+      run: |
+        rustup target add wasm32-unknown-unknown
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
+        echo 'f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  trunk.tar.gz' | sha256sum -c -
+        tar xzf trunk.tar.gz trunk
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+    - name: Build static WebAssembly site
+      shell: bash
+      run: |
+        trunk build --release --public-url ./ --locked
+        cmp LICENSE-APACHE dist/LICENSE-APACHE
+        cmp LICENSE-MIT dist/LICENSE-MIT
+    - name: Verify standalone HTML and disconnected page reload
+      shell: bash
+      run: |
+        npm install --prefix "$RUNNER_TEMP/offline" --ignore-scripts --no-audit playwright-core@1.66.1
+        NODE_PATH="$RUNNER_TEMP/offline/node_modules" CHROME_BIN="$(command -v google-chrome)" node scripts/check_offline.cjs
