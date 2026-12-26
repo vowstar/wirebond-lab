@@ -184,7 +184,7 @@ impl WireBondLabApp {
             });
             separator(ui);
             ui.collapsing(l.pick("模型假设","Model assumptions"),|ui|{
-                hint(ui,l.pick("理想无限回流地，均匀介质，室温圆线。图中焊盘仅作示意。未计入焊盘、引脚、邻近效应、地损耗、介质损耗与辐射。","Infinite perfect return plane. Uniform dielectric. Round wires at room temperature. Pads and leads are visual guides. Proximity, ground loss, dielectric loss and radiation are omitted."));
+                hint(ui,l.pick("理想无限回流地，均匀介质，室温圆线。芯片端为球焊点，引脚端为楔形焊点。未计入焊点、焊盘、引脚、邻近效应、地损耗、介质损耗与辐射。","Infinite perfect return plane. Uniform dielectric. Round wires at room temperature. The die ball bond, lead stitch bond, pads and leads are visual guides. Proximity, ground loss, dielectric loss and radiation are omitted."));
                 hint(ui,l.pick("可选馈线按同线径理想导体计入磁耦合，不加电阻和电容。","Optional vertical paths use the wire radius for magnetic coupling. They add no loss or capacitance."));
                 hint(ui,l.pick("分段细线积分与镜像法，圆线内部阻抗，均匀线电荷电容，50 Ω 双端口 π 型网络。","Segment integrals and images, round-wire internal impedance, uniform line charge and a 50 Ω two-port π network."));
             });

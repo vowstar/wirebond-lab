@@ -15,7 +15,7 @@ At 1 GHz the default pair of gold wires has a 1 mm span and a 1.128 mm arc lengt
 | Wire L | Arc inductance including the plane return and internal inductance. |
 | Loop L | Adds the external inductance and mutual coupling of two vertical paths to the plane. R and C still cover the arc alone. |
 
-Two cubic Bézier segments meet at a horizontal tangent 19% along the span from the die. The solver uses 16 chords per segment. Bond footprints are schematic.
+Two cubic Bézier segments meet at a horizontal tangent 19% along the span from the die. The solver uses 16 chords per segment. The [ball and stitch bonds](https://www.murata.com/-/media/webrenewal/products/capacitor/siliconcapacitors/assemblynotepdf/assembly-wirebond.ashx?cvid=20240401014058000000&la=en-us#page=22) illustrate the ends. Footprints add no electrical terms and give no manufacturing clearance.
 
 ## Calculation
 

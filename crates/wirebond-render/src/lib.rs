@@ -31,6 +31,64 @@ fn label(p: &Painter, pt: Pos2, align: Align2, s: impl ToString) {
     p.text(pt, align, s, FontId::proportional(12.), INK);
 }
 
+// The ball is compressed against the die pad. Its circular footprint
+// becomes a low dome in side view, with the wire rising from the neck.
+fn ball_bond(p: &Painter, pad: Pos2, radius: f32, cam: Camera, metal: [Color; 4]) {
+    let (sin_elevation, side) = cam.elevation.sin_cos();
+    let ry = radius * sin_elevation.hypot(0.65 * side);
+    let c = pad - vec2(0., radius * 0.59 * side);
+    let ellipse = |x, y, a, b, fill| {
+        p.add(Shape::ellipse_filled(
+            c + vec2(x * radius, y * ry),
+            vec2(a * radius, b * ry),
+            fill,
+        ));
+    };
+    ellipse(0., 0., 1., 1., metal[0]);
+    ellipse(0., -0.07, 0.93, 0.84, metal[1]);
+    ellipse(-0.06, -0.19, 0.83, 0.68, metal[2]);
+    ellipse(-0.42, -0.43, 0.27, 0.21, metal[3]);
+}
+
+// The capillary spreads the second bond across the lead and leaves a
+// crescent at the break. Cross sections run from the heel to the thin toe.
+// Coordinates are local to the pad, so the imprint rotates with the wire.
+fn stitch_bond(p: &Painter, at: impl Fn(f32, f32, f32) -> Pos2, metal: [Color; 4]) {
+    // Axial position, half width, height, curvature of the tool mark.
+    let sections = [
+        (-1.05, 0.50, 1., 0.),
+        (-0.65, 0.64, 0.82, 0.07),
+        (-0.22, 0.94, 0.53, 0.14),
+        (0.26, 1.00, 0.32, 0.22),
+        (0.62, 0.92, 0.21, 0.48),
+        (0.68, 0.92, 0., 0.48),
+    ];
+    let mut mesh = egui::Mesh::default();
+    let profile = [
+        (1., 0., metal[0]),
+        (1., 0.42, metal[1]),
+        (0.68, 0.9, metal[2]),
+        (0.32, 1., metal[3]),
+        (-0.4, 0.95, metal[2]),
+        (-0.88, 0.6, metal[1]),
+        (-1., 0., metal[0]),
+    ];
+    let stride = profile.len() as u32;
+    for (i, (x, width, height, curve)) in sections.into_iter().enumerate() {
+        for (j, (t, z, color)) in profile.into_iter().enumerate() {
+            let pos = at(x + curve * t * t, t * width, height * z);
+            let rim = i == sections.len() - 1;
+            mesh.colored_vertex(pos, if rim { metal[0] } else { color });
+            if i > 0 && j > 0 {
+                let k = i as u32 * stride + j as u32;
+                mesh.add_triangle(k - stride - 1, k - stride, k);
+                mesh.add_triangle(k - stride - 1, k, k - 1);
+            }
+        }
+    }
+    p.add(mesh);
+}
+
 pub fn scene(ui: &mut Ui, g: Geometry, cam: &mut Camera, height: f32) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::drag());
@@ -139,6 +197,14 @@ pub fn scene(ui: &mut Ui, g: Geometry, cam: &mut Camera, height: f32) {
         ],
     };
     let width = (wire * scale).max(2.);
+    let bond = (width / scale).min(pad * 0.46).min(w * 0.32);
+    let ball_radius = (1.16 * bond).min(0.49 * pad) * scale;
+    // Stop the round stroke at the heel. Only the drawn tip is flattened.
+    let heel = w - 0.94 * bond;
+    let split = path.partition_point(|q| q[0] < f64::from(heel));
+    let [x0, v0] = path[split - 1];
+    let [x1, v1] = path[split];
+    let heel_z = v0 + (v1 - v0) * (f64::from(heel) - x0) / (x1 - x0);
     for i in 0..g.count {
         let y = half - i as f32 * pitch;
         let (a, b) = (y - pad / 2., y + pad / 2.);
@@ -160,24 +226,44 @@ pub fn scene(ui: &mut Ui, g: Geometry, cam: &mut Camera, height: f32) {
                 );
             }
         }
-        let pts: Vec<_> = path
+        let ball = || ball_bond(p, at(0., y, z - r), ball_radius, *cam, colors);
+        // From above, the exiting wire covers the centre of the ball.
+        if se > 0.75 {
+            ball();
+        }
+        let joint = at(heel, y, heel_z as f32);
+        let pts: Vec<_> = path[..split]
             .iter()
             .map(|&[x, v]| at(x as f32, y, v as f32))
+            .chain([joint])
             .collect();
         for ((factor, shift), color) in [(1., 0.), (0.84, 0.), (0.61, -0.07), (0.21, -0.19)]
             .into_iter()
             .zip(colors)
         {
+            let offset = vec2(0., shift * width);
+            let radius = width * factor * 0.5;
+            // Round the join so steep strokes meet the sloping heel.
+            p.circle_filled(joint + offset, radius, color);
+            if se > 0.75 {
+                p.circle_filled(pts[0] + offset, radius, color);
+            }
             p.add(Shape::line(
-                pts.iter().map(|q| *q + vec2(0., shift * width)).collect(),
+                pts.iter().map(|q| *q + offset).collect(),
                 Stroke::new(width * factor, color),
             ));
         }
-        for end in [at(0., y, z), at(w, y, h)] {
-            p.circle_filled(end, width * 0.78, colors[0]);
-            p.circle_filled(end - vec2(0., width * 0.07), width * 0.66, colors[2]);
-            p.circle_filled(end - vec2(0.17, 0.27) * width, width * 0.24, colors[3]);
+        if se <= 0.75 {
+            ball();
         }
+        stitch_bond(
+            p,
+            |x, dy, dz| {
+                let lift = ((-x - 0.22) / 0.72).clamp(0., 1.) * (heel_z as f32 - h);
+                at(w + x * bond, y + dy * bond, h - r + lift + dz * wire)
+            },
+            colors,
+        );
     }
     if cam.yaw == 0. && (cam.elevation == 0. || (ce.abs() < 0.001 && g.count > 1)) {
         let side = cam.elevation == 0.;
@@ -186,10 +272,11 @@ pub fn scene(ui: &mut Ui, g: Geometry, cam: &mut Camera, height: f32) {
         } else {
             (at(0., half, 0.), at(0., half - pitch, 0.), g.pitch)
         };
-        let x = (a.x - 24.).max(rect.left() + 10.);
+        let end = a.x - ball_radius - 3.;
+        let x = (end - 30.).max(rect.left() + 10.);
         if (a.y - b.y).abs() > 8. {
             for pt in [a, b] {
-                p.line_segment([pos2(x - 3., pt.y), pos2(a.x - 5., pt.y)], (1., INK));
+                p.line_segment([pos2(x - 3., pt.y), pos2(end, pt.y)], (1., INK));
             }
             p.line_segment([pos2(x, a.y), pos2(x, b.y)], (1., INK));
             let mid = pos2(x.max(rect.left() + 32.), (a.y + b.y) * 0.5);
