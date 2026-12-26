@@ -11,10 +11,10 @@
   <a href="https://vowstar.github.io/wirebond-lab/"><strong>在浏览器中打开</strong></a> ·
   <a href="https://github.com/vowstar/wirebond-lab/releases/latest/download/WireBondLab.html">离线单文件</a> ·
   <a href="https://github.com/vowstar/wirebond-lab/releases/latest">桌面版</a> ·
-  <a href="https://github.com/vowstar/wirebond-lab/releases/download/v0.1.0/WireBondLab-guide.html">中文图解</a>
+  <a href="https://github.com/vowstar/wirebond-lab/releases/download/v0.1.1/WireBondLab-guide.html">中文图解</a>
 </p>
 
-![同一对金线在桌面端和窄屏端的三维模型、侧视尺寸、电感和 S21 曲线](https://github.com/user-attachments/assets/8675e7d9-7094-4da4-9d0e-77dd34b308a2)
+![金线的三维和俯视图，芯片端为球焊点，引脚端为楔形焊点](https://github.com/user-attachments/assets/f5850816-8446-4eec-ae40-7b5e3c4dbba1)
 
 **多并一根键合线，电感能降多少？** 在默认的双金线模型中，1 GHz 下电感降低了 **34.6%**。试着调整两根线的中心距，观察互感怎样影响并联电感。
 
@@ -23,7 +23,7 @@
 ## 用两根金线做一次对比
 
 1. 点 **重置**，拖动三维模型观察线弧。切到 **侧视**，看看为什么 1 mm 的水平跨距需要约 1.128 mm 的金线。
-2. 切到 **俯视**，把 **中心距** 从 50 µm 调到 400 µm，观察相邻互感和并联等效电感。再改成单根线，对比两种接法的读数。
+2. 切到 **俯视**，观察芯片端的球焊点和引脚端的扁平楔形焊点。把 **中心距** 从 50 µm 调到 400 µm，观察相邻互感和并联等效电感。再改成单根线，对比两种接法的读数。
 3. 选择 **L、R、S11 或 S21**，点击曲线区读取对应频点的结果。黄色区域的虚线表示超出建议频段的外推值。
 4. 展开 **矩阵与导出**，复制矩阵 CSV、当前频点的 SPICE 子电路，或建议频段内的 Touchstone S2P 数据。
 

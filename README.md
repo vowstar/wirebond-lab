@@ -14,7 +14,7 @@
   <a href="docs/model.md">Model notes</a>
 </p>
 
-![The same two gold wires in 3D and side view, with inductance and S21 sweeps on desktop and narrow screens](https://github.com/user-attachments/assets/99b5e55e-1a46-40dc-86bb-e73c75c53e92)
+![3D and top views of gold wires with a ball bond on the die and a stitch bond on the lead](https://github.com/user-attachments/assets/538ad1a9-a12e-40b0-8f29-231ff8128f57)
 
 **How much inductance does a second wire save?** With the default pair of gold wires at 1 GHz, the answer is **34.6%**. Change the pitch and watch the mutual inductance and the parallel result move together.
 
@@ -23,7 +23,7 @@ WireBondLab runs the same Rust calculations on your desktop and in your browser.
 ## Explore a pair of wires
 
 1. Select **Reset**. Drag the 3D view to rotate the wires. Choose **Side** to see why a 1 mm span takes 1.128 mm of wire.
-2. Choose **Top** and vary **Pitch** from 50 to 400 µm. Watch **Adjacent M** and **Wire L**. Switch to one wire to check the baseline.
+2. Choose **Top** to see the round ball bond on the die and the flattened stitch bond on the lead. Vary **Pitch** from 50 to 400 µm. Watch **Adjacent M** and **Wire L**. Switch to one wire to check the baseline.
 3. Choose **L**, **R**, **S11** or **S21** and click the plot to read a frequency. The dashed segment marks extrapolation.
 4. Expand **Matrices & export** to copy a CSV matrix, a SPICE subcircuit at the selected frequency or Touchstone S2P data within the recommended band.
 
